@@ -60,6 +60,17 @@ class KiteConnectTest extends TestCase
     }
 
     /**
+     * @test
+     * @return void
+     */
+    public function it_can_set_pat_token(): void
+    {
+        $kiteConnect = new KiteConnect('api_key');
+        $kiteConnect->setToken('pat_token');
+        $this->assertInstanceOf(KiteConnect::class, $kiteConnect);
+    }
+
+    /**
      * @test Mock intialization
      */
     public function initializeMock()
