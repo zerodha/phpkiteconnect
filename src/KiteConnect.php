@@ -209,6 +209,9 @@ class KiteConnect
     private $accessToken;
 
     /** @var mixed */
+    private $token;
+
+    /** @var mixed */
     private $debug;
 
     /** @var Closure */
@@ -284,6 +287,17 @@ class KiteConnect
     public function setAccessToken(string $accessToken): void
     {
         $this->accessToken = $accessToken;
+    }
+
+    /**
+     * Set the `token` (Personal Access Token) for authentication.
+     *
+     * @param string $token The Personal Access Token (PAT).
+     * @return void
+     */
+    public function setToken(string $token): void
+    {
+        $this->token = $token;
     }
 
     /**
@@ -1499,7 +1513,9 @@ class KiteConnect
             "X-Kite-Version" => $this->kiteVersion,
         ];
 
-        if ($this->apiKey && $this->accessToken) {
+        if ($this->token) {
+            $request_headers["Authorization"] = "token " . $this->token;
+        } elseif ($this->apiKey && $this->accessToken) {
             $request_headers["Authorization"] = "token " . $this->apiKey . ":" . $this->accessToken;
         }
         // Make the HTTP request.
