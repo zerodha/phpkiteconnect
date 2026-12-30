@@ -3,12 +3,20 @@
 namespace KiteConnect\Tests;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Response;
+use KiteConnect\Exception\InputException;
 use KiteConnect\KiteConnect;
 use PHPUnit\Framework\TestCase;
 
 /** @package KiteConnect\Tests */
 class KiteConnectTest extends TestCase
 {
+    // Synthetic Personal Access Token: pat-<24 characters>-<32 characters>
+    private const PAT_KEY = 'pat-aaaaaaaaaaaaaaaaaaaaaaaa';
+    private const PAT_SECRET = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    private const PAT = self::PAT_KEY . '-' . self::PAT_SECRET;
+
     /** 
     * Setup objects to be used through out the tests 
     */ 
@@ -57,6 +65,110 @@ class KiteConnectTest extends TestCase
     {
         $kiteConnect = new KiteConnect('token', 'access_token');
         $this->assertInstanceOf(KiteConnect::class, $kiteConnect);
+    }
+
+    /**
+     * An injected Guzzle client does not get the request headers, so read the value directly.
+     */
+    private function authorizationHeader(KiteConnect $kiteConnect): ?string
+    {
+        $method = new \ReflectionMethod($kiteConnect, 'authorizationHeader');
+        $method->setAccessible(true);
+
+        return $method->invoke($kiteConnect);
+    }
+
+    /**
+     * @test
+     * @return void
+     */
+    public function authorization_header_matches_the_credentials(): void
+    {
+        $cases = [
+            [null, self::PAT, 'token ' . self::PAT],
+            ['api_key', self::PAT, 'token ' . self::PAT],
+            [self::PAT_KEY, self::PAT_SECRET, 'token ' . self::PAT_KEY . ':' . self::PAT_SECRET],
+            ['api_key', 'access_token', 'token api_key:access_token'],
+            [null, 'access_token', null],
+            ['api_key', null, null],
+        ];
+        foreach ($cases as [$apiKey, $accessToken, $expected]) {
+            $this->assertSame($expected, $this->authorizationHeader(new KiteConnect($apiKey, $accessToken)));
+        }
+    }
+
+    /**
+     * @test
+     * @return void
+     */
+    public function it_can_switch_between_pat_and_access_token(): void
+    {
+        $kiteConnect = new KiteConnect('api_key');
+        foreach (['access_token', self::PAT, 'access_token'] as $token) {
+            $kiteConnect->setAccessToken($token);
+            $expected = $token === self::PAT ? 'token ' . self::PAT : 'token api_key:access_token';
+            $this->assertSame($expected, $this->authorizationHeader($kiteConnect));
+        }
+        $this->assertStringContainsString('api_key=api_key', $kiteConnect->getLoginURL());
+    }
+
+    /**
+     * @test
+     * @return void
+     */
+    public function login_methods_need_a_regular_api_key(): void
+    {
+        // The mock has no responses, so a sent request fails with a different exception.
+        $guzzle = new Client(['handler' => new MockHandler()]);
+        $credentials = [
+            [null, self::PAT],
+            ['api_key', self::PAT],
+            [self::PAT_KEY, self::PAT_SECRET],
+            [null, null],
+        ];
+        $methods = [
+            ['getLoginURL', []],
+            ['generateSession', ['request_token', 'api_secret']],
+            ['renewAccessToken', ['refresh_token', 'api_secret']],
+            ['invalidateAccessToken', []],
+            ['invalidateRefreshToken', ['refresh_token']],
+        ];
+        foreach ($credentials as [$apiKey, $accessToken]) {
+            $kiteConnect = new KiteConnect($apiKey, $accessToken, null, false, 7, $guzzle);
+            foreach ($methods as [$method, $args]) {
+                $this->assertNeedsConnectApp($kiteConnect, $method, $args);
+            }
+        }
+
+        $kiteConnect = new KiteConnect('api_key', null, null, false, 7, $guzzle);
+        $this->assertNeedsConnectApp($kiteConnect, 'invalidateAccessToken', [self::PAT]);
+    }
+
+    private function assertNeedsConnectApp(KiteConnect $kiteConnect, string $method, array $args): void
+    {
+        try {
+            $kiteConnect->$method(...$args);
+        } catch (InputException $e) {
+            $this->assertStringContainsString('does not work with a PAT', $e->getMessage());
+
+            return;
+        }
+        $this->fail("$method did not throw an InputException");
+    }
+
+    /**
+     * @test
+     * @return void
+     */
+    public function login_works_with_only_an_api_key(): void
+    {
+        $body = '{"status": "success", "data": {"access_token": "token", "login_time": "2026-01-01 09:00:00"}}';
+        $guzzle = new Client(['handler' => new MockHandler([
+            new Response(200, ['Content-Type' => 'application/json'], $body),
+        ])]);
+        $kiteConnect = new KiteConnect('api_key', null, null, false, 7, $guzzle);
+        $kiteConnect->generateSession('request_token', 'api_secret');
+        $this->assertSame('token api_key:token', $this->authorizationHeader($kiteConnect));
     }
 
     /**
