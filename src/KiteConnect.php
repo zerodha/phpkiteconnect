@@ -220,12 +220,14 @@ class KiteConnect
     /**
      * Initialise a new Kite Connect client instance.
      *
-     * @param string $apiKey The Kite Connect API key issued to you.
+     * @param string|null $apiKey The Kite Connect API key issued to you.
+     *                                Required unless `$accessToken` is a Personal Access Token (PAT).
      * @param string|null $accessToken The token obtained after the login flow in exchange for the `request_token`.
      *                                Pre-login, this will default to None,
      *                                but once you have obtained it, you should
      *                                persist it in a database or session to pass
-     *                                to the Kite Connect class initialisation for subsequent requests
+     *                                to the Kite Connect class initialisation for subsequent requests.
+     *                                A PAT (`pat-...`) can be passed here as is.
      * @param string|null $root The Kite Connect API end point root. Unless you explicitly
      *                                want to send API requests to a non-default endpoint, this
      *                                should be left as null.
@@ -235,7 +237,7 @@ class KiteConnect
      * @return void
      */
     public function __construct(
-        string $apiKey,
+        ?string $apiKey = null,
         string $accessToken = null,
         string $root = null,
         bool $debug = false,
@@ -276,9 +278,9 @@ class KiteConnect
     }
 
     /**
-     * Set the `access_token` received after a successful authentication.
+     * Set the `access_token` received after a successful authentication, or a Personal Access Token (PAT).
      *
-     * @param string $accessToken The `access_token` received after a successful authentication token exchange.
+     * @param string $accessToken The `access_token` received after a successful authentication token exchange, or a PAT.
      * @return void
      */
     public function setAccessToken(string $accessToken): void
@@ -287,12 +289,59 @@ class KiteConnect
     }
 
     /**
+     * Check if the token is a Personal Access Token (PAT). A PAT always starts with `pat-`.
+     *
+     * @param string|null $token
+     * @return bool
+     */
+    private static function isPAT(?string $token): bool
+    {
+        return $token !== null && str_starts_with($token, "pat-");
+    }
+
+    /**
+     * Throw an error unless the client uses a regular Kite Connect app, and not a PAT.
+     *
+     * @param string|null $accessToken (Optional) `access_token` passed to the calling method.
+     * @return void
+     * @throws InputException
+     */
+    private function requireConnectApp(?string $accessToken = null): void
+    {
+        if (! $this->apiKey || self::isPAT($this->apiKey) || self::isPAT($this->accessToken) || self::isPAT($accessToken)) {
+            throw new InputException("This method needs a regular Kite Connect `api_key`. It does not work with a PAT.");
+        }
+    }
+
+    /**
+     * Get the Authorization header value for the current credentials.
+     *
+     * @return string|null
+     */
+    private function authorizationHeader(): ?string
+    {
+        if (self::isPAT($this->accessToken)) {
+            // A PAT is sent as is, without a separate api_key
+            return "token " . $this->accessToken;
+        }
+
+        if ($this->apiKey && $this->accessToken) {
+            return "token " . $this->apiKey . ":" . $this->accessToken;
+        }
+
+        return null;
+    }
+
+    /**
      * Get the remote login url to which a user should be redirected to initiate the login flow.
      *
      * @return string
+     * @throws InputException
      */
     public function getLoginURL(): string
     {
+        $this->requireConnectApp();
+
         return "{$this->loginUrl}?api_key={$this->apiKey}&v={$this->kiteVersion}";
     }
 
@@ -309,6 +358,8 @@ class KiteConnect
      */
     public function generateSession(string $requestToken, string $apiSecret)
     {
+        $this->requireConnectApp();
+
         $checksum = hash("sha256", $this->apiKey . $requestToken . $apiSecret);
 
         $response = $this->post("api.token", [
@@ -343,6 +394,8 @@ class KiteConnect
      */
     public function invalidateAccessToken($accessToken = null)
     {
+        $this->requireConnectApp($accessToken);
+
         if (! $accessToken) {
             $accessToken = $this->accessToken;
         }
@@ -370,6 +423,8 @@ class KiteConnect
      */
     public function renewAccessToken(string $refreshToken, string $apiSecret): array
     {
+        $this->requireConnectApp();
+
         $checksum = hash("sha256", $this->apiKey . $refreshToken . $apiSecret);
 
         $resp = $this->post("api.token.renew", [
@@ -400,6 +455,8 @@ class KiteConnect
      */
     public function invalidateRefreshToken(string $refreshToken): mixed
     {
+        $this->requireConnectApp();
+
         return $this->delete("api.token.invalidate", [
             "refresh_token" => $refreshToken,
             "api_key" => $this->apiKey,
@@ -1499,8 +1556,9 @@ class KiteConnect
             "X-Kite-Version" => $this->kiteVersion,
         ];
 
-        if ($this->apiKey && $this->accessToken) {
-            $request_headers["Authorization"] = "token " . $this->apiKey . ":" . $this->accessToken;
+        $authorization = $this->authorizationHeader();
+        if ($authorization) {
+            $request_headers["Authorization"] = $authorization;
         }
         // Make the HTTP request.
         $resp = $this->guzzle($url, $method, $request_headers, $params, $this->guzzleClient);
